@@ -242,7 +242,7 @@ Check that your hook really holds. The gate lets a command run when it cannot re
 - Hide was tested on the built-in screen and keyboard only.
 - The gate reads the text of a command. It can miss a hidden command, or hold one that only mentions a build.
 - Builds and simulators from other tools, such as an MCP server of your own that runs Xcode, pass the gate.
-- "Follows the dial" knows a build from the Claude app's built-in build tool by its build folder, `~/Library/Application Support/Claude/simulator-builds`. An app update that moves the folder ends that without a word. Seen in the app's code and tried with a stand-in, not with a real build. The tool stops a build after 60 minutes, and a pause counts towards that.
+- "Follows the dial" knows a build from the Claude app's built-in build tool by its build folder, `~/Library/Application Support/Claude/simulator-builds`. An app update that moves the folder ends that without a word. One real build was recognised; slowing and pausing were tried with stand-ins only. The tool stops a build after 60 minutes, and a pause counts towards that.
 - "Follows the dial" knows a job by its parent processes. A job that cut that link (`nohup`, a daemon) is not seen, and a paused test can fail.
 
 ## Good to know
