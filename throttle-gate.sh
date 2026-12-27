@@ -1,8 +1,10 @@
 #!/bin/bash
-# throttle-gate.sh: Claude Code hook (PreToolUse, Bash). Holds heavy jobs while the Mac is too warm.
+# throttle-gate.sh: Claude Code hook (PreToolUse). Holds heavy jobs while the Mac is too warm.
 # It looks for xcodebuild, swift build, swift test, xcrun simctl boot and fastlane, then asks `throttle go build`.
 # Too many simulators holds only what boots a new one (`throttle go simulator`): simctl boot, and xcodebuild test
 # with a simulator in -destination that is not booted. When the gate cannot tell, the command counts as a build.
+# It also covers Claude's built-in iOS Simulator tools: `build` counts as a build (never `build_status`). `control` counts only
+# when attach or launch boots a simulator: the named one is off, or none is on. Without a name, while one is on, it runs.
 # --start: a yes counts as the start of the job. In Forge the next one waits about a minute.
 # Exit 2 = blocked, with advice for Claude. Every error lets the command run: a broken gate must not stop work.
 # It only advises Claude. It is not a security check, and a hidden command can pass it.
@@ -10,6 +12,11 @@
 # Antigravity wants its answer as JSON on stdout, so for it a hold is {"decision":"deny"} with exit 0.
 # Switch on or off: ./connect-claude.sh --hook on | off
 input=$(cat)
+sim_tools=mcp__Claude_Code_iOS_Simulator__
+tool=
+[[ $input != *$sim_tools* ]] || tool=$(/usr/bin/jq -r '.tool_name // empty' <<< "$input" 2>/dev/null) || exit 0
+[[ $tool == "$sim_tools"* ]] || tool=   # a command that only mentions such a tool is still a command
+if [[ -z $tool ]]; then   # a command, as before
 [[ $input =~ xcodebuild|swift|simctl|fastlane ]] || exit 0   # fast way out for almost every command
 command=$(/usr/bin/jq -r '.tool_input.command // .toolInput.command // .toolCall.args.CommandLine // .command // empty' <<< "$input" 2>/dev/null) || exit 0
 
@@ -22,6 +29,7 @@ heavy="(xcodebuild|swift[[:space:]]+(build|test)|simctl[[:space:]]+boot|fastlane
 hits=$(grep -oE "$start$before$xcrun$path$heavy.*" < <(tr ';&|' '\n' <<< "$command")) || exit 0   # one command per line
 # Asking xcodebuild a question is not a build.
 grep -qvE 'xcodebuild[[:space:]]+-(version|list|showsdks|showBuildSettings|showdestinations|help)' <<< "$hits" || exit 0
+fi
 
 booted() { # "UDID name" of each booted simulator, without asking simctl (slow)
   local d
@@ -32,7 +40,8 @@ booted() { # "UDID name" of each booted simulator, without asking simctl (slow)
 note_boots() { # boot|test: the simulators this command names, for `throttle sims`: later the app may shut down only these. A variable or "booted" is not a name
   local notes="$HOME/Library/Application Support/MacThrottleDial/claude-boots" now name
   now=$(date +%s)
-  if [[ $1 == boot ]]; then
+  if [[ $1 == tool ]]; then printf '%s\n' "$device"
+  elif [[ $1 == boot ]]; then
     tr ';&|' '\n' <<< "$command" | sed -nE "s/.*simctl[[:space:]]+boot[[:space:]]+(\"([^\"]+)\"|'([^']+)'|([^[:space:]'\")]+)).*/\\2\\3\\4/p"
   else grep -oE "[^a-zA-Z](id|name)=[^,'\"]+" <<< "$command" | sed -E 's/^.(id|name)=//'; fi |
     grep -vE '[$`]|^booted$|^$' | while IFS= read -r name; do echo "$now $name"; done >> "$notes"
@@ -54,13 +63,39 @@ test_boots() { # does an xcodebuild test name a simulator that is not booted?
   done < <(grep -oE -- "-destination[[:space:]]+('[^']*'|\"[^\"]*\"|[^[:space:]]+)" <<< "$tests")
   return 1
 }
+tool_boots() { # does attach or launch boot a simulator? $device is its name or UDID, or empty
+  local on
+  on=$(booted)
+  if [[ -z $on ]]; then   # none is on, so it boots one. pgrep says 1 only when it is sure that none is on
+    pgrep -U "$(id -u)" -x launchd_sim >/dev/null 2>&1; [[ $? == 1 ]]; return
+  fi
+  [[ -n $device ]] || return 1   # no name: it takes one that is on
+  cut -d' ' -f1 <<< "$on" | grep -qixF -- "$device" && return 1
+  [[ $device =~ ^[0-9A-Fa-f-]{36}$ ]] && return 0
+  grep -qE '^[^ ]+ $' <<< "$on" && return 1   # a booted one without a readable name: cannot tell
+  ! cut -d' ' -f2- <<< "$on" | grep -qxF -- "$device"
+}
+
+device=
+if [[ -n $tool ]]; then   # one of the Simulator tools
+  action=$(/usr/bin/jq -r '.tool_input.action // empty' <<< "$input" 2>/dev/null) || exit 0
+  case ${tool#"$sim_tools"}:$action in
+    build:build) ;;
+    control:attach|control:launch)
+      device=$(/usr/bin/jq -r '.tool_input | .device // .udid // empty' <<< "$input" 2>/dev/null) || exit 0
+      [[ $device != *$'\n'* ]] || exit 0
+      tool_boots 2>/dev/null || exit 0 ;;
+    *) exit 0 ;;   # build_status, screenshot, tap and the rest are never held
+  esac
+fi
 
 throttle=${THROTTLE_BIN:-THROTTLE_PATH}
 [[ -x $throttle ]] || throttle="$(cd "$(dirname "$0")" && pwd)/throttle"   # not installed as a copy: the one beside this file
 [[ -x $throttle ]] || exit 0
 kind=build
 by=
-if grep -qE 'simctl[[:space:]]+boot([[:space:])]|$)' <<< "$hits"; then kind=simulator by=boot; elif test_boots 2>/dev/null; then kind=simulator by=test; fi
+if [[ -n $tool ]]; then [[ $action == build ]] || kind=simulator by=tool
+elif grep -qE 'simctl[[:space:]]+boot([[:space:])]|$)' <<< "$hits"; then kind=simulator by=boot; elif test_boots 2>/dev/null; then kind=simulator by=test; fi
 # At most 8 s, then let it run. macOS has no `timeout`, perl's alarm does the same. A file, because a pipe would wait for a child that hangs.
 said=$(mktemp -t throttle-gate) || exit 0
 trap 'rm -f "$said"' EXIT
@@ -73,14 +108,21 @@ deny() { # the reason: tell the tool to hold, in the form it reads
   if /usr/bin/jq -e '.toolCall' <<< "$input" >/dev/null 2>&1; then /usr/bin/jq -cn --arg r "$1" '{decision:"deny",reason:$r}'; exit 0; fi
   echo "$1" >&2; exit 2
 }
-queue="run \`$throttle wait $kind\` in the background (run_in_background in Claude Code): it ends when there is room and wakes you, then run this command again"
+again="run this command again" around="Do not go around this hold"
+if [[ -n $tool ]]; then
+  again="call the same tool again with the same input ($tool)"
+  around="Do not go around this hold, and do not build or boot another way, such as with a command"
+fi
+queue="run \`$throttle wait $kind\` in the background (run_in_background in Claude Code): it ends when there is room and wakes you, then $again"
 rule=$(head -1 "$said")
 name=Build; [[ $kind != simulator ]] || name=Simulator
 tell="When it is in the queue, tell the user in these words: \"$name in queue · ${rule:-Mac is busy}\""
 
 if [[ $rule == simulators* ]]; then
-  deny "Mac Throttle: hold. $rule. Use a booted simulator, or shut down one you started yourself. Run a build as its own command. Only when you must have a new one: $queue. $tell. Do not go around this hold; if it lasts, tell the user."
+  use="Use a booted simulator, or shut down one you started yourself. Run a build as its own command"
+  [[ -z $tool ]] || use="Use a booted simulator (name it in device), or shut down one you started yourself"
+  deny "Mac Throttle: hold. $rule. $use. Only when you must have a new one: $queue. $tell. $around; if it lasts, tell the user."
 fi
 # Say why, so Claude knows if waiting helps. Without an answer the message is the same, only without numbers.
 why=$(/usr/bin/perl -e 'alarm 1; exec @ARGV' "$throttle" status --json 2>/dev/null | /usr/bin/jq -r '"chip \(.chip_temp_c) of \(.chip_limit_c) C, \(.simulators_booted) simulators (\(.max_simulators | if . >= 99 then "no fixed limit" else "limit \(.)" end)), \(.xcodebuild_running) builds (\(.max_builds | if . >= 99 then "no fixed limit" else "limit \(.)" end))"' 2>/dev/null)
-deny "Mac Throttle: hold. ${rule:-No new heavy job now}${why:+ ($why)}. Do not poll. Queue it: $queue. $tell. Do light work until then. Do not go around this hold; if it lasts, tell the user."
+deny "Mac Throttle: hold. ${rule:-No new heavy job now}${why:+ ($why)}. Do not poll. Queue it: $queue. $tell. Do light work until then. $around; if it lasts, tell the user."

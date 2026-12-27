@@ -44,7 +44,11 @@ rules() { # on|off: take the old block out of CLAUDE.md, and for "on" put the ne
   cp -p "$file" "$file.throttle-backup-$(date +%Y%m%d-%H%M%S)"
   cat "$tmp" > "$file"; rm -f "$tmp"
 }
-ours='map(select(any(.hooks[]?; (.command // "") | test("(throttle|warmth)-gate[.]sh")) | not))'
+# Takes out our own hooks only: a hook of yours in the same entry stays. An entry that is left without hooks goes.
+gate_cmd='((.command // "") | test("(throttle|warmth)-gate[.]sh"))'
+ours="map(if any(.hooks[]?; $gate_cmd) then (.hooks |= map(select($gate_cmd | not))) | select(.hooks != []) else . end)"
+# Claude's built-in tools that can start a build or boot a simulator. An entry of their own, so the "Bash" entry stays as other tools know it.
+simulator_tools='mcp__Claude_Code_iOS_Simulator__build|mcp__Claude_Code_iOS_Simulator__control'
 code_cli() { # is there a `claude` command? Many people use Claude Code inside the Claude app and have none
   command -v claude >/dev/null 2>&1 && return 0
   echo "There is no claude command here, so only Claude Desktop gets the server. The hook and the rules work without it."
@@ -87,7 +91,7 @@ case "${1:-} ${2:-}" in
     mkdir -p "$(dirname "$hook")"
     sed "s|THROTTLE_PATH|$dir/throttle|" "$dir/throttle-gate.sh" > "$hook"; chmod 700 "$hook"
     rm -f "$HOME/.claude/hooks/warmth-gate.sh"
-    merge "$settings" ".hooks.PreToolUse = ((.hooks.PreToolUse // []) | $ours) + [{matcher: \"Bash\", hooks: [{type: \"command\", command: \$c, timeout: 10}]}]" --arg c "\"$hook\""
+    merge "$settings" ".hooks.PreToolUse = ((.hooks.PreToolUse // []) | $ours) + ([\"Bash\", \$tools] | map({matcher: ., hooks: [{type: \"command\", command: \$c, timeout: 10}]}))" --arg c "\"$hook\"" --arg tools "$simulator_tools"
     echo "Gate is on: new heavy jobs in Claude Code wait while the Mac is too warm." ;;
   "--hook off")
     merge "$settings" "if .hooks.PreToolUse then .hooks.PreToolUse |= ($ours) else . end | if .hooks.PreToolUse == [] then del(.hooks.PreToolUse) else . end | if .hooks == {} then del(.hooks) else . end"

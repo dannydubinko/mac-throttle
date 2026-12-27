@@ -50,6 +50,8 @@ There are three parts. Each one helps on its own:
 ```
 
 Start a new session. Type `/mcp` to see `throttle`. [CONNECT.md](CONNECT.md) shows how to switch it off.
+
+In the Claude app the hook also covers the built-in iOS Simulator tools. To see it, run the test hold below and ask Claude to build your app with its built-in build tool: the call must come back with "Mac Throttle: hold" and "test drill". Nothing is built.
 <!-- end -->
 
 ### Codex (ChatGPT)
