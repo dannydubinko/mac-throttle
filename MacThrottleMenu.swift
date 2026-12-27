@@ -515,6 +515,27 @@ func isClaude(_ p: Proc) -> Bool {
     let path = String(cString: b)
     return path.hasSuffix("/claude") || path.contains("/claude/versions/")
 }
+// The Claude app's built-in Simulator tool runs xcodebuild from the app, not from Claude Code. Its own build folder gives it away.
+// Never "any child of Claude.app": the builds you start in the app's Terminal panel are yours.
+// Beside each build the tool also asks xcodebuild for the settings. That query is no job: with it, one build would count as two.
+enum ToolRun { case build, query }
+let simulatorToolFolder = home + "/Library/Application Support/Claude/simulator-builds/"
+func toolRun(_ args: [String]) -> ToolRun? {
+    guard let i = args.firstIndex(of: "-derivedDataPath"), i + 1 < args.count, args[i + 1].hasPrefix(simulatorToolFolder) else { return nil }
+    return args.contains("-showBuildSettings") ? .query : .build
+}
+// The words a process was started with. Empty when macOS does not give them.
+func arguments(_ pid: pid_t) -> [String] {
+    var mib = [CTL_KERN, KERN_PROCARGS2, pid], size = 0
+    guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > 4 else { return [] }
+    var b = [UInt8](repeating: 0, count: size)
+    guard sysctl(&mib, 3, &b, &size, nil, 0) == 0, size > 4 else { return [] }
+    // The number of words, the path of the program, some zeros, then the words, each ended by a zero. The environment after them is not looked at.
+    let count = b.withUnsafeBytes { Int($0.load(as: Int32.self)) }
+    var rest = b[4..<size].drop { $0 != 0 }.drop { $0 == 0 }, words: [String] = []
+    while words.count < count, let end = rest.firstIndex(of: 0) { words.append(String(decoding: rest[..<end], as: UTF8.self)); rest = rest[(end + 1)...] }
+    return words
+}
 // macOS keeps "background" processes on the efficiency cores. Their new children start there too. The same call as `taskpolicy -b -p`.
 func setSlow(_ p: Proc, _ slow: Bool) { _ = setpriority(PRIO_DARWIN_PROCESS, id_t(p.pid), slow ? PRIO_DARWIN_BG : 0) }
 
@@ -742,12 +763,13 @@ final class Engine {
         guard now >= freeUntil else { return }
         let all = myProcesses(), byPid = Dictionary(all.map { ($0.pid, $0) }, uniquingKeysWith: { a, _ in a })
         func above(_ p: Proc) -> [Proc] { var up: [Proc] = [], at = p; while let q = byPid[at.ppid], up.count < 40 { up.append(q); at = q }; return up }
-        let named = all.filter { jobNames.contains($0.name) }, tops = named.map { ($0, above($0)) }.filter { !$0.1.contains { jobNames.contains($0.name) } }
+        let named = all.filter { jobNames.contains($0.name) }.map { ($0, toolRun(arguments($0.pid))) }.filter { $0.1 != .query }
+        let tops = named.map { ($0.0, $0.1, above($0.0)) }.filter { !$0.2.contains { jobNames.contains($0.name) } }
         let known = jobs
         var next: [Job] = []
-        for (p, up) in tops {
+        for (p, tool, up) in tops {
             if let j = known.first(where: { $0.root.pid == p.pid && $0.root.startS == p.startS && $0.root.startUS == p.startUS }) { next.append(j) }
-            else if up.contains(where: isClaude) { next.append(Job(root: p)) }
+            else if tool == .build || up.contains(where: isClaude) { next.append(Job(root: p)) }
         }
         next.sort { ($0.root.startS, $0.root.startUS) < ($1.root.startS, $1.root.startUS) }
         // Sleep and Lap mean one heavy job, also with a higher limit of your own. The same rule as `throttle pace`.
@@ -2097,6 +2119,20 @@ if CommandLine.arguments.contains("--test-follow") {
     check("without that room the fourth is slowed, then paused: so the app keeps it while the job runs", i.go(120, 70, limit: 90, cap: 3).last == "nnnp" || i.text == "sssp")
     var k = Play(2); _ = k.go(50, 85, limit: 78, cap: 2); k.extra = 1
     check("room from the fans does not end a slow-down at once", k.go(10, 72, limit: 78, cap: 2) == ["ss"])
+    func xcodebuild(_ folder: String, _ action: String) -> [String] { ["xcodebuild", "-scheme", "App", "-derivedDataPath", folder + "0f3a/DerivedData", action] }
+    check("the app's Simulator tool: its build is Claude's", toolRun(xcodebuild(simulatorToolFolder, "build")) == .build)
+    check("its settings query is no job", toolRun(xcodebuild(simulatorToolFolder, "-showBuildSettings")) == .query)
+    check("your own build folder is yours", toolRun(xcodebuild(home + "/Library/Developer/Xcode/DerivedData/", "build")) == nil
+          && toolRun(xcodebuild(String(simulatorToolFolder.dropLast()) + "-old/", "build")) == nil
+          && toolRun(["xcodebuild", "build"]) == nil && toolRun(["xcodebuild", "-derivedDataPath"]) == nil)
+    // A real process with a space in the folder, as in "Application Support": its words must come back whole.
+    let child = Process(); child.executableURL = URL(fileURLWithPath: "/bin/sh")
+    child.arguments = ["-c", "read x", "xcodebuild", "-derivedDataPath", simulatorToolFolder + "0f3a/DerivedData", "build"]
+    child.standardInput = Pipe()
+    try? child.run()
+    let words = arguments(child.processIdentifier)
+    check("the words of a running process are read", words == ["/bin/sh"] + child.arguments! && toolRun(words) == .build)
+    child.terminate(); child.waitUntilExit()
     for c in checks { print(c.1 ? "ok  " : "FAIL", c.0) }
     exit(checks.allSatisfy(\.1) ? 0 : 1)
 }

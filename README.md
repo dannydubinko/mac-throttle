@@ -149,7 +149,7 @@ While a timer runs, the pop-up shows a bar with the time left and the pill has a
 
 ## Claude follows the dial: OFF by default
 
-Switch it on in Settings > General. Then Claude's own builds and tests shrink to what the mode allows, and grow again. Nothing else is touched: not your own builds, not your simulators.
+Switch it on in Settings > General. Then Claude's own builds and tests, also those of the Claude app's built-in build tool, shrink to what the mode allows, and grow again. Nothing else is touched: not your own builds, not your simulators.
 
 | When | What the app does |
 | --- | --- |
@@ -228,7 +228,7 @@ For another tool:
 | Ask first (no code) | In the tool's instruction file, tell it to run `throttle go build` before a build or test and `throttle go simulator` before it boots a simulator. Exit 1 means hold. `throttle wait build` ends when there is room. [claude-rules.md](claude-rules.md) is a model |
 | Read the limits (settings) | Add `throttle_mcp.py` as a local (stdio) MCP server: command `/usr/bin/python3`, argument the full path of the file |
 | Hold jobs (small script) | Use the tool's hook that runs before a command and point it at `throttle-gate.sh`. It reads the formats of Claude Code, Codex, Gemini CLI, Grok and Antigravity, and holds with exit 2 and a reason on stderr (JSON for Antigravity) |
-| Slow and pause jobs (app code) | "Follows the dial" only knows Claude Code: see `isClaude` in `MacThrottleMenu.swift` |
+| Slow and pause jobs (app code) | "Follows the dial" only knows Claude Code and the Claude app's build tool: see `isClaude` and `toolRun` in `MacThrottleMenu.swift` |
 
 Check that your hook really holds. The gate lets a command run when it cannot read it, so a wrong format fails without a word.
 
@@ -242,7 +242,7 @@ Check that your hook really holds. The gate lets a command run when it cannot re
 - Hide was tested on the built-in screen and keyboard only.
 - The gate reads the text of a command. It can miss a hidden command, or hold one that only mentions a build.
 - Builds and simulators from other tools, such as an MCP server of your own that runs Xcode, pass the gate.
-- A build from the Claude app's built-in build tool counts towards the limits, but "Follows the dial" does not slow or pause it: its parent is the Claude app, not Claude Code. Seen in the app's code, not tried with a running build.
+- "Follows the dial" knows a build from the Claude app's built-in build tool by its build folder, `~/Library/Application Support/Claude/simulator-builds`. An app update that moves the folder ends that without a word. Seen in the app's code and tried with a stand-in, not with a real build. The tool stops a build after 60 minutes, and a pause counts towards that.
 - "Follows the dial" knows a job by its parent processes. A job that cut that link (`nohup`, a daemon) is not seen, and a paused test can fail.
 
 ## Good to know
