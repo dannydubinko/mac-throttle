@@ -989,7 +989,23 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         t.resume(); alarm = t
     }
     let engine = Engine()
-    func applicationWillTerminate(_ n: Notification) { engine.stop(); if dimmer.active { dimmer.restore() } }
+    func applicationWillTerminate(_ n: Notification) { engine.stop(); if dimmer.active { dimmer.restore() }; caffeine?.terminate() }
+    // Coffee: while it is on, the Mac does not lock itself. The screen counts as on, so the moon can still make it dark.
+    // With -w, caffeinate also ends when this app quits or is stopped.
+    var caffeine: Process?
+    func toggleAwake() {
+        if let p = caffeine {
+            caffeine = nil; p.terminate()
+        } else {
+            let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/caffeinate"); p.arguments = ["-d", "-w", String(getpid())]
+            p.terminationHandler = { [weak self] ended in   // stopped by someone else: the cup goes off
+                let id = ended.processIdentifier
+                DispatchQueue.main.async { if self?.caffeine?.processIdentifier == id { self?.caffeine = nil; self?.dial.awake = false } }
+            }
+            if (try? p.run()) != nil { caffeine = p }
+        }
+        dial.awake = caffeine != nil
+    }
     let dimmer = Dimmer()
     // Hide: close the panel, then screen and keyboard light all the way down until the next key or mouse move.
     func hide() { closePanel(); dimmer.dim() }
@@ -1725,6 +1741,7 @@ final class Dial: ObservableObject {
     @Published var limits: [Int: Limits] = [:]   // limits of all six levels
     @Published var schedule = ""
     @Published var timed = false    // a timer runs
+    @Published var awake = false    // the cup is on: the Mac does not lock itself
     @Published var picked = 0       // how long it is in seconds
     @Published var done = 0.0
     @Published var left = ""
@@ -1758,6 +1775,13 @@ struct DialView: View {
     var moon: some View {
         Button { if live { app.hide() } } label: { Image(systemName: "moon.fill").font(.system(size: 13)).frame(width: 28, height: 28).contentShape(.rect) }
             .buttonStyle(MoonStyle()).help("Hide: turns the screen and keyboard light all the way down. A key or the mouse brings them back.").accessibilityLabel("Hide")
+    }
+    // Coffee: a small cup beside the moon. Amber while it is on.
+    var coffee: some View {
+        let amber = scheme == .dark ? Color(red: 0.96, green: 0.66, blue: 0.26) : Color(red: 0.76, green: 0.44, blue: 0.04)
+        return Button { if live { app.toggleAwake() } } label: { Image(systemName: "cup.and.saucer.fill").font(.system(size: 13)).foregroundStyle(dial.awake ? amber : Color.primary.opacity(0.6)).frame(width: 28, height: 28).contentShape(.rect) }
+            .buttonStyle(.plain).help("Stay unlocked: the Mac does not lock itself while this is on. The moon can still make the screen dark.")
+            .accessibilityLabel("Stay unlocked").accessibilityAddTraits(dial.awake ? .isSelected : [])
     }
     var strip: some View {
         HStack(spacing: 0) {
@@ -1839,13 +1863,13 @@ struct DialView: View {
                     Text(name).font(.system(size: 15, weight: .bold, design: .rounded))
                     Spacer()
                     Text("\(dial.chip.map(String.init) ?? "?")° / \(dial.now.chip)°").font(.system(size: 13, weight: over ? .bold : .medium)).monospacedDigit()
-                    moon; power
+                    coffee; moon; power
                 }
                 strip
                 stay
                 heatBar(6)
             } else {
-                HStack { Text("Mac Throttle").font(.system(size: 16, weight: .bold, design: .rounded)); Spacer(); moon; power }
+                HStack { Text("Mac Throttle").font(.system(size: 16, weight: .bold, design: .rounded)); Spacer(); coffee; moon; power }
                 strip
                 stay
                 HStack(spacing: 5) {
@@ -1890,7 +1914,7 @@ struct PanelSample: View {
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 // An unknown word must not start a second full app: a wrong test name once did that.
-let knownFlags: Set<String> = ["--test-look", "--test-plan", "--test-timer", "--test-safety", "--test-follow", "--test-fans", "--test-record", "--test-pace", "--test-dim", "--test-latency", "--test-minute",
+let knownFlags: Set<String> = ["--test-look", "--test-plan", "--test-timer", "--test-safety", "--test-follow", "--test-fans", "--test-record", "--test-pace", "--test-dim", "--test-awake", "--test-latency", "--test-minute",
                                "--sheet", "--tips", "--panel", "--pill", "--open", "--settings", "--limits", "--schedule"]
 if let wrong = CommandLine.arguments.dropFirst().first(where: { $0.hasPrefix("--") && !knownFlags.contains($0) }) { print("unknown option \(wrong)"); exit(2) }
 // Debug: `MacThrottleMenu --test-look` checks the move from the old pill setting and quits. It uses its own settings, not yours. It stands before the defaults, because those count for every suite.
@@ -2196,6 +2220,24 @@ if CommandLine.arguments.contains("--tips") {
     delegate.dial.limits = readLimits(); delegate.rebuildMenu()
     for i in delegate.menu.items where i.toolTip != nil { print("\(i.title): \(i.toolTip!)") }
     exit(0)
+}
+// Debug: `MacThrottleMenu --test-awake` turns the cup on and off again, asks macOS whether the screen is held on, and quits.
+if CommandLine.arguments.contains("--test-awake") {
+    MainActor.assumeIsolated {
+        func held(_ id: Int32) -> Bool {
+            let p = Process(), out = Pipe(); p.executableURL = URL(fileURLWithPath: "/usr/bin/pmset"); p.arguments = ["-g", "assertions"]; p.standardOutput = out
+            guard (try? p.run()) != nil else { return false }
+            let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            return text.split(separator: "\n").contains { $0.contains("pid \(id)(caffeinate)") && $0.contains("PreventUserIdleDisplaySleep") }
+        }
+        delegate.toggleAwake(); usleep(500_000)
+        let id = delegate.caffeine?.processIdentifier ?? -1, on = delegate.dial.awake && held(id)
+        delegate.toggleAwake(); usleep(500_000)
+        let off = !delegate.dial.awake && !held(id)
+        print(on ? "ok   on: the screen is held on, so the Mac does not lock" : "FAIL on: nothing holds the screen")
+        print(off ? "ok   off: the hold is gone" : "FAIL off: the hold is still there")
+        exit(on && off ? 0 : 1)
+    }
 }
 // Debug: `HOME=/some/folder MacThrottleMenu --test-latency` presses every button handler and times how long the screen waits, then quits.
 // A button is instant when it gives the screen back inside one frame (16 ms); opening a window gets two, because macOS itself needs part of that. It changes the level file, so it only runs with its own HOME.

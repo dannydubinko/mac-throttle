@@ -86,6 +86,8 @@ The login item and the Claude parts hold the full path of the folder. Before you
 
 The moon in the pop-up is **Hide**: it turns the screen and keyboard light all the way down. A key or the mouse brings them back.
 
+The cup beside it is **Stay unlocked**: while it is amber, the Mac does not lock itself (it runs `caffeinate -d`). Add the moon for a dark screen on an unlocked Mac. Closing the lid still puts the Mac to sleep.
+
 If you used it under its old name, Warmth: the install line takes your settings along and, with Claude connected, replaces the old entries. The command `warmth` still works.
 
 ## The pill
