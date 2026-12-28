@@ -9,4 +9,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Scripts
-        run: for f in install.sh make-app.sh install-login-item.sh connect-claude.sh ai-check.sh throttle throttle-gate.sh throttle-watchdog.sh heat-check warmth warmth-watchdog.sh; do /bin/bash -n "$f"; done
+        run: for f in install.sh make-app.sh install-login-item.sh connect-claude.sh ai-check.sh throttle throttle-gate.sh test-gate.sh throttle-watchdog.sh heat-check warmth warmth-watchdog.sh; do /bin/bash -n "$f"; done
+      - name: Hook tests
+        run: ./test-gate.sh

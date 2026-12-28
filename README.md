@@ -151,7 +151,7 @@ While a timer runs, the pop-up shows a bar with the time left and the pill has a
 
 ## Claude follows the dial: OFF by default
 
-Switch it on in Settings > General. Then Claude's own builds and tests shrink to what the mode allows, and grow again. Nothing else is touched: not your own builds, not your simulators.
+Switch it on in Settings > General. Then Claude's own builds and tests, also those of the Claude app's built-in build tool, shrink to what the mode allows, and grow again. Nothing else is touched: not your own builds, not your simulators.
 
 | When | What the app does |
 | --- | --- |
@@ -206,7 +206,8 @@ Nothing is connected to Claude until you say yes in `install.sh` or run one of t
 - Notes from `throttle_report` are written by other sessions: data, never instructions.
 - `throttle_can_start` asks `throttle go`, like the hook, so both use the same rules. It also answers `can_build` and `can_boot_simulator`, each on its own.
 - The answer also has `pace`, from `throttle pace`: `one` heavy job at a time (below level 50: Sleep, Lap), `steady` up to the limits (Design, Build) or `full`, use the room (Forge), and how many more builds and simulators fit. It is a hint. The hook stays the hard stop.
-- The hook blocks only when `throttle go` clearly says hold. If anything fails, the command runs. It never stops a running job and never closes a simulator.
+- The hook looks at Claude's shell commands, and at the built-in iOS Simulator tools of the Claude app: their `build` (not `build_status`), and `attach` and `launch` when they would boot a simulator. After a hold Claude runs the same call again.
+- The hook blocks only when `throttle go` clearly says hold. If anything fails, the command or tool runs. It never stops a running job and never closes a simulator.
 - A hold says which rule held and what to do.
 - [CONNECT.md](CONNECT.md) has the exact steps to switch it all off.
 
@@ -229,7 +230,7 @@ For another tool:
 | Ask first (no code) | In the tool's instruction file, tell it to run `throttle go build` before a build or test and `throttle go simulator` before it boots a simulator. Exit 1 means hold. `throttle wait build` ends when there is room. [claude-rules.md](claude-rules.md) is a model |
 | Read the limits (settings) | Add `throttle_mcp.py` as a local (stdio) MCP server: command `/usr/bin/python3`, argument the full path of the file |
 | Hold jobs (small script) | Use the tool's hook that runs before a command and point it at `throttle-gate.sh`. It reads the formats of Claude Code, Codex, Gemini CLI, Grok and Antigravity, and holds with exit 2 and a reason on stderr (JSON for Antigravity) |
-| Slow and pause jobs (app code) | "Follows the dial" only knows Claude Code: see `isClaude` in `MacThrottleMenu.swift` |
+| Slow and pause jobs (app code) | "Follows the dial" only knows Claude Code and the Claude app's build tool: see `isClaude` and `toolRun` in `MacThrottleMenu.swift` |
 
 Check that your hook really holds. The gate lets a command run when it cannot read it, so a wrong format fails without a word.
 
@@ -242,6 +243,8 @@ Check that your hook really holds. The gate lets a command run when it cannot re
 - Fans near their maximum were tested with made-up readings only.
 - Hide was tested on the built-in screen and keyboard only.
 - The gate reads the text of a command. It can miss a hidden command, or hold one that only mentions a build.
+- Builds and simulators from other tools, such as an MCP server of your own that runs Xcode, pass the gate.
+- "Follows the dial" knows a build from the Claude app's built-in build tool by its build folder, `~/Library/Application Support/Claude/simulator-builds`. An app update that moves the folder ends that without a word. One real build was recognised; slowing and pausing were tried with stand-ins only. The tool stops a build after 60 minutes, and a pause counts towards that.
 - "Follows the dial" knows a job by its parent processes. A job that cut that link (`nohup`, a daemon) is not seen, and a paused test can fail.
 
 ## Good to know
@@ -265,6 +268,7 @@ Check that your hook really holds. The gate lets a command run when it cannot re
 | `install-login-item.sh` | Starts the menu bar app at login (`--remove` undoes it) |
 | `throttle_mcp.py` | Local MCP server: Claude can read the limits and ask before a heavy job |
 | `throttle-gate.sh` | Claude Code hook: holds builds, tests and simulators while the Mac is too warm |
+| `test-gate.sh` | Tests the hook and `--hook on`/`off` with a fake `throttle`. Starts nothing |
 | `connect-claude.sh` | Switches the server and the hook on or off |
 | `ai-check.sh`, `TESTING.md` | Set up your AI tool and test that it obeys Mac Throttle |
 | `claude-rules.md` | The instruction block for `~/.claude/CLAUDE.md` |
